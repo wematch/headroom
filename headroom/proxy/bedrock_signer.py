@@ -77,6 +77,17 @@ class BedrockSigner:
         """Regional Bedrock runtime host, e.g. ``https://bedrock-runtime.us-west-2.amazonaws.com``."""
         return f"https://bedrock-runtime.{self._region}.amazonaws.com"
 
+    def control_plane_endpoint_base(self) -> str:
+        """Regional Bedrock control-plane host, e.g. ``https://bedrock.us-west-2.amazonaws.com``.
+
+        Distinct from ``endpoint_base()`` (the ``bedrock-runtime`` data-plane
+        host used for InvokeModel/Converse): control-plane operations like
+        ``ListInferenceProfiles`` (issue #1589) live under the plain
+        ``bedrock`` service host. Both sign under the same SigV4 service name
+        (``bedrock``), so ``sign()`` works unchanged for either host.
+        """
+        return f"https://bedrock.{self._region}.amazonaws.com"
+
     def _resolve_credentials(self) -> Credentials:
         if self._credentials is not None:
             return self._credentials
@@ -103,8 +114,9 @@ class BedrockSigner:
         self,
         *,
         url: str,
-        body: bytes,
+        body: bytes = b"",
         inbound_headers: dict[str, str],
+        method: str = "POST",
     ) -> dict[str, str]:
         """Return outbound headers carrying a fresh SigV4 signature for ``body``.
 
@@ -112,10 +124,15 @@ class BedrockSigner:
             url: The absolute regional Bedrock URL the request will be sent to.
             body: The exact bytes that will be written on the wire (post
                 compression). The signature hashes these bytes, so the caller
-                MUST forward this same ``body`` unchanged.
+                MUST forward this same ``body`` unchanged. Empty for
+                body-less requests (e.g. the ``GET /inference-profiles``
+                control-plane call, issue #1589).
             inbound_headers: The original request headers; non-hop, non-auth
                 entries (notably ``content-type`` and ``anthropic-*`` /
                 ``x-amzn-bedrock-*`` passthroughs) are preserved.
+            method: HTTP method to sign for. Defaults to ``POST`` (the
+                InvokeModel/Converse data-plane shape); pass ``GET`` for
+                control-plane reads like ``ListInferenceProfiles``.
 
         Raises:
             BedrockSigningError: if credentials cannot be resolved.
@@ -135,6 +152,6 @@ class BedrockSigner:
         host = urlsplit(url).netloc
         passthrough["host"] = host
 
-        aws_request = AWSRequest(method="POST", url=url, data=body, headers=passthrough)
+        aws_request = AWSRequest(method=method, url=url, data=body, headers=passthrough)
         SigV4Auth(creds, _SERVICE, self._region).add_auth(aws_request)
         return dict(aws_request.headers.items())

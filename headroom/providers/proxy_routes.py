@@ -504,6 +504,17 @@ def register_provider_routes(app: FastAPI, proxy: Any) -> None:
         async def bedrock_invoke_stream(request: Request, model_id: str):
             return await proxy.handle_bedrock_invoke(request, model_id, stream=True)
 
+        # GET /inference-profiles: Claude Code's Bedrock-mode auto-mode classifier
+        # calls this at startup to resolve inference-profile IDs. Only meaningful
+        # in direct-to-AWS signing mode — a gateway configured via
+        # --bedrock-api-url is expected to serve it itself, same as InvokeModel.
+        # See handle_bedrock_list_inference_profiles (issue #1589).
+        if getattr(proxy.config, "bedrock_sign", False):
+
+            @app.get("/inference-profiles")
+            async def bedrock_list_inference_profiles(request: Request):
+                return await proxy.handle_bedrock_list_inference_profiles(request)
+
     @app.post("/v1/messages/count_tokens")
     async def anthropic_count_tokens(request: Request):
         return await proxy.handle_passthrough(

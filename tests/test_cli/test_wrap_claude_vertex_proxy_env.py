@@ -38,8 +38,10 @@ def _clear_claude_mode_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "ANTHROPIC_VERTEX_BASE_URL",
         "ANTHROPIC_FOUNDRY_BASE_URL",
         "ANTHROPIC_FOUNDRY_RESOURCE",
+        "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_BEDROCK",
         "VERTEX_TARGET_API_URL",
     ):
         monkeypatch.delenv(key, raising=False)

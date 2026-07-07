@@ -310,14 +310,73 @@ class BedrockHandlerMixin:
 
         return response
 
+    async def handle_bedrock_list_inference_profiles(
+        self,
+        request: Request,
+    ) -> Response:
+        """Proxy ``GET /inference-profiles`` to the Bedrock control plane.
+
+        Claude Code's Bedrock-mode auto-mode classifier calls this at startup
+        to resolve inference-profile IDs; the proxy previously 404d it since
+        only the data-plane InvokeModel routes were implemented (issue
+        #1589). No compression applies here — there is no message body, just
+        a small metadata listing — so this is a straight re-signed
+        passthrough to the regional control-plane host
+        (``bedrock.<region>.amazonaws.com``, distinct from the
+        ``bedrock-runtime`` host InvokeModel uses).
+
+        Only registered when Bedrock direct-to-AWS signing is configured
+        (``--bedrock-sign``); when an explicit ``--bedrock-api-url`` gateway
+        is set instead, that gateway is expected to serve this route itself,
+        same as the InvokeModel routes.
+        """
+        from fastapi.responses import JSONResponse
+
+        from headroom.proxy.helpers import _strip_internal_headers
+
+        request_id = await self._next_request_id()  # type: ignore[attr-defined]
+
+        if not self._bedrock_signing_enabled():
+            # Routes only register in signing mode (see register_provider_routes),
+            # so this is unreachable in practice; fail loud rather than silently
+            # forwarding nowhere.
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "type": "configuration_error",
+                        "message": "Bedrock inference-profiles passthrough requires --bedrock-sign.",
+                    }
+                },
+            )
+
+        signer = self._bedrock_signer()
+        url = f"{signer.control_plane_endpoint_base()}/inference-profiles"
+        if request.url.query:
+            url = f"{url}?{request.url.query}"
+
+        in_headers = _strip_internal_headers(dict(request.headers.items()))
+        drop = {"host", "accept-encoding", "content-length", "content-encoding"}
+        inbound_headers = {k: v for k, v in in_headers.items() if k.lower() not in drop}
+        fwd_headers = signer.sign(url=url, inbound_headers=inbound_headers, method="GET")
+
+        return await self._forward_bedrock(  # type: ignore[return-value]
+            url=url,
+            headers=fwd_headers,
+            stream=False,
+            request_id=request_id,
+            method="GET",
+        )
+
     async def _forward_bedrock(
         self,
         *,
         url: str,
         headers: dict[str, str],
-        content: bytes,
+        content: bytes = b"",
         stream: bool,
         request_id: str,
+        method: str = "POST",
     ) -> Response | StreamingResponse:
         """Stream a request to the Bedrock upstream, byte-faithfully.
 
@@ -326,7 +385,8 @@ class BedrockHandlerMixin:
         hand the raw byte iterator to ``StreamingResponse`` and close the
         upstream connection via a background task. Works for both the JSON
         ``invoke`` reply and the event-stream ``invoke-with-response-stream``
-        reply — neither is buffered or mutated.
+        reply — neither is buffered or mutated. ``method``/body-less calls
+        (e.g. ``GET /inference-profiles``, issue #1589) reuse the same path.
         """
         import httpx
         from fastapi.responses import JSONResponse, StreamingResponse
@@ -334,7 +394,7 @@ class BedrockHandlerMixin:
 
         assert self.http_client is not None  # type: ignore[attr-defined]
         upstream_request = self.http_client.build_request(  # type: ignore[attr-defined]
-            "POST",
+            method,
             url,
             headers=headers,
             content=content,
