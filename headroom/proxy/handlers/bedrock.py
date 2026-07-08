@@ -68,6 +68,9 @@ class BedrockHandlerMixin:
             signer = BedrockSigner(
                 region=getattr(self.config, "bedrock_region", "us-west-2"),  # type: ignore[attr-defined]
                 profile=getattr(self.config, "bedrock_profile", None),  # type: ignore[attr-defined]
+                attribution_role_arn=getattr(  # type: ignore[attr-defined]
+                    self.config, "bedrock_attribution_role_arn", None
+                ),
             )
             self._cached_bedrock_signer = signer
         return signer
@@ -95,19 +98,28 @@ class BedrockHandlerMixin:
         url: str,
         body: bytes,
         inbound_headers: dict[str, str],
-    ) -> dict[str, str]:
-        """Return outbound headers, SigV4-re-signed when in direct-to-AWS mode.
+        caller: str | None = None,
+    ) -> tuple[dict[str, str], str | None]:
+        """Return (outbound headers, attributed caller) for direct-to-AWS mode.
 
         In gateway mode (``signing`` is False) the inbound headers pass through
-        unchanged — the gateway owns signing. In direct-to-AWS mode the headers
-        carry a fresh signature computed over ``body`` (the exact bytes about to
-        be forwarded). If signing fails (no credentials), we fail loud rather
-        than forward an unsigned request that AWS would 403 anyway.
+        unchanged — the gateway owns signing, and there's no attribution to
+        report (``None``). In direct-to-AWS mode the headers carry a fresh
+        signature computed over ``body`` (the exact bytes about to be
+        forwarded). When per-caller attribution is configured (see
+        ``BedrockSigner.sign_for_caller``), ``caller`` (pre-resolved from the
+        inbound ``x-headroom-caller`` header, since it won't survive header
+        stripping) determines which identity signs; the second element of the
+        return value reports what actually happened (``caller``,
+        ``"unattributed"``, or ``None`` outside signing mode) for the
+        ``CallerIdentity`` metrics dimension.
         """
         if not signing:
-            return inbound_headers
+            return inbound_headers, None
         signer = self._bedrock_signer()
-        return signer.sign(url=url, body=body, inbound_headers=inbound_headers)
+        return signer.sign_for_caller(
+            url=url, body=body, inbound_headers=inbound_headers, caller=caller
+        )
 
     async def handle_bedrock_invoke(
         self,
@@ -176,9 +188,16 @@ class BedrockHandlerMixin:
         # signature and recompute it over the bytes we actually forward (see
         # ``_sign_if_needed``).
         signing = self._bedrock_signing_enabled()
-        in_headers = _strip_internal_headers(dict(request.headers.items()))
-        client = classify_client(dict(request.headers.items()))
-        tags = extract_tags(dict(request.headers.items()))
+        raw_headers = dict(request.headers.items())
+        in_headers = _strip_internal_headers(raw_headers)
+        client = classify_client(raw_headers)
+        tags = extract_tags(raw_headers)
+        # Resolved from raw_headers (BEFORE stripping) — CALLER_HEADER is one
+        # of the x-headroom-* keys _strip_internal_headers removes, so it
+        # would otherwise be gone by the time signing needs it.
+        from headroom.proxy.bedrock_signer import BedrockSigner
+
+        caller = BedrockSigner.resolve_caller(raw_headers)
         verbatim_drop = {"host", "accept-encoding"}
         rewritten_drop = verbatim_drop | {"content-length", "content-encoding"}
         verbatim_headers = {k: v for k, v in in_headers.items() if k.lower() not in verbatim_drop}
@@ -199,8 +218,8 @@ class BedrockHandlerMixin:
             # Even verbatim bytes must be re-signed in direct-to-AWS mode: we
             # changed the Host to the regional endpoint, so the inbound
             # signature no longer matches regardless of the body.
-            fwd_headers = self._sign_if_needed(
-                signing, url=url, body=raw_only, inbound_headers=verbatim_headers
+            fwd_headers, _attributed = self._sign_if_needed(
+                signing, url=url, body=raw_only, inbound_headers=verbatim_headers, caller=caller
             )
             return await self._forward_bedrock(
                 url=url,
@@ -270,8 +289,8 @@ class BedrockHandlerMixin:
         out_headers["content-type"] = "application/json"
         # Sign LAST: the signature must hash exactly the bytes we forward
         # (``outbound``), after compression has finalized them.
-        fwd_headers = self._sign_if_needed(
-            signing, url=url, body=outbound, inbound_headers=out_headers
+        fwd_headers, attributed_caller = self._sign_if_needed(
+            signing, url=url, body=outbound, inbound_headers=out_headers, caller=caller
         )
         response = await self._forward_bedrock(
             url=url,
@@ -287,6 +306,13 @@ class BedrockHandlerMixin:
         # compression, is recorded in full.
         try:
             from headroom.proxy.outcome import RequestOutcome
+
+            if attributed_caller is not None:
+                # CallerIdentity metrics dimension for the pilot's own
+                # HeadroomPilot-side observability (cross-check only — AWS's
+                # Bedrock invocation log, via the assumed-role identity, is
+                # the source of truth for per-developer cost attribution).
+                tags = {**tags, "caller_identity": attributed_caller}
 
             await self._record_request_outcome(  # type: ignore[attr-defined]
                 RequestOutcome(
@@ -355,10 +381,14 @@ class BedrockHandlerMixin:
         if request.url.query:
             url = f"{url}?{request.url.query}"
 
-        in_headers = _strip_internal_headers(dict(request.headers.items()))
+        raw_headers = dict(request.headers.items())
+        caller = signer.resolve_caller(raw_headers)
+        in_headers = _strip_internal_headers(raw_headers)
         drop = {"host", "accept-encoding", "content-length", "content-encoding"}
         inbound_headers = {k: v for k, v in in_headers.items() if k.lower() not in drop}
-        fwd_headers = signer.sign(url=url, inbound_headers=inbound_headers, method="GET")
+        fwd_headers, _attributed = signer.sign_for_caller(
+            url=url, inbound_headers=inbound_headers, method="GET", caller=caller
+        )
 
         return await self._forward_bedrock(  # type: ignore[return-value]
             url=url,

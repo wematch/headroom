@@ -4234,6 +4234,7 @@ def _proxy_config_from_env() -> ProxyConfig:
         bedrock_profile=os.environ.get("AWS_PROFILE"),
         bedrock_api_url=os.environ.get("BEDROCK_TARGET_API_URL"),
         bedrock_sign=_get_env_bool("HEADROOM_BEDROCK_SIGN", False),
+        bedrock_attribution_role_arn=os.environ.get("HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN"),
         anyllm_provider=_get_env_str("HEADROOM_ANYLLM_PROVIDER", "openai"),
         disable_kompress=_get_env_bool("HEADROOM_DISABLE_KOMPRESS", False),
         disable_kompress_fallback=_get_env_bool("HEADROOM_DISABLE_KOMPRESS_FALLBACK", False),
@@ -4617,6 +4618,17 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--bedrock-attribution-role-arn",
+        default=None,
+        help=(
+            "With --bedrock-sign: assume this role per caller (resolved from "
+            "the x-headroom-caller header) and sign with its temporary "
+            "credentials, so AWS's Bedrock invocation log attributes proxied "
+            "traffic per-developer instead of to one shared identity "
+            "(env: HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN)"
+        ),
+    )
+    parser.add_argument(
         "--openrouter-api-key",
         help="OpenRouter API key (or set OPENROUTER_API_KEY env var)",
     )
@@ -4875,6 +4887,9 @@ if __name__ == "__main__":
             args.bedrock_sign
             if args.bedrock_sign is not None
             else _get_env_bool("HEADROOM_BEDROCK_SIGN", False)
+        ),
+        bedrock_attribution_role_arn=_get_env_str(
+            "HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN", args.bedrock_attribution_role_arn
         ),
         anyllm_provider=_get_env_str("HEADROOM_ANYLLM_PROVIDER", args.anyllm_provider),
         optimize=optimize,

@@ -124,6 +124,18 @@ class ProxyConfig:
     # gateway is forwarded to verbatim, no re-signing). Uses `bedrock_region`
     # and `bedrock_profile`.
     bedrock_sign: bool = False
+    # Per-caller attribution role ARN (e.g. arn:aws:iam::<acct>:role/headroom-proxy-attribution).
+    # When set, ``bedrock_sign`` mode resolves a caller identity per request
+    # (from the `x-headroom-caller` header) and signs with temporary
+    # credentials from `sts:AssumeRole` on this role, RoleSessionName /
+    # SourceIdentity set to that caller. AWS's own Bedrock invocation log then
+    # records the real caller (`assumed-role/<this-role>/<caller>`) instead of
+    # collapsing every proxied request into the base task role's identity —
+    # letting existing per-identity cost attribution keep working for proxied
+    # traffic. Falls back to signing with the base credential chain when the
+    # caller can't be resolved (see BedrockSigner.sign_for_caller); never
+    # blocks the request. No effect unless `bedrock_sign` is also set.
+    bedrock_attribution_role_arn: str | None = None
     anyllm_provider: str = "openai"
 
     # Optimization mode: "token" (rewrite for max compression) or

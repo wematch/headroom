@@ -142,3 +142,172 @@ def test_missing_credentials_raises():
             s.sign(url=_URL, body=b"{}", inbound_headers={})
     finally:
         boto3.Session = orig  # type: ignore[assignment]
+
+
+# ── per-caller attribution (sts:AssumeRole + SourceIdentity) ────────────
+#
+# When `bedrock_attribution_role_arn` is configured, the signer resolves a
+# caller from the x-headroom-caller header and signs with per-caller
+# temporary credentials from sts:AssumeRole (RoleSessionName/SourceIdentity =
+# caller) instead of the base credential chain — so AWS's own Bedrock
+# invocation log records assumed-role/<role>/<caller> per request, keeping
+# existing per-developer cost attribution working for proxied traffic. See
+# the module docstring and the pilot spec (§2 point 3, §4 step 2.5).
+
+
+class _FakeStsClient:
+    """Stand-in for boto3's sts client — records calls, returns fixed creds."""
+
+    def __init__(self, expires_in_seconds: float = 3600.0, fail: bool = False):
+        self.calls: list[dict] = []
+        self._expires_in = expires_in_seconds
+        self._fail = fail
+
+    def assume_role(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._fail:
+            raise RuntimeError("AccessDenied: not authorized to assume this role")
+        from datetime import datetime, timedelta, timezone
+
+        return {
+            "Credentials": {
+                "AccessKeyId": f"AKIA-{kwargs['RoleSessionName']}",
+                "SecretAccessKey": "secret",
+                "SessionToken": "sess-token",
+                "Expiration": datetime.now(timezone.utc) + timedelta(seconds=self._expires_in),
+            }
+        }
+
+
+def _attributed_signer(
+    sts_client: _FakeStsClient,
+    role_arn: str = "arn:aws:iam::123:role/headroom-proxy-attribution",
+) -> BedrockSigner:
+    """A signer configured for attribution, with boto3.Session mocked to
+    return sts_client and no-op for the base (non-attributed) credential path."""
+    s = BedrockSigner(region=_REGION, attribution_role_arn=role_arn)
+
+    import boto3
+
+    class _FakeSession:
+        def __init__(self, *a, **k):
+            pass
+
+        def client(self, service, region_name=None):
+            assert service == "sts"
+            return sts_client
+
+        def get_credentials(self):
+            return _FAKE_CREDS  # base chain, used for the unattributed fallback
+
+    boto3.Session = _FakeSession  # type: ignore[assignment]
+    return s
+
+
+@pytest.mark.parametrize(
+    "headers,expected",
+    [
+        ({"x-headroom-caller": "DimaS"}, "DimaS"),
+        ({"X-Headroom-Caller": "DimaS"}, "DimaS"),  # case-insensitive header name
+        ({}, None),
+        ({"x-headroom-caller": ""}, None),
+        ({"x-headroom-caller": "   "}, None),
+        ({"x-headroom-caller": "Dima S"}, "Dima-S"),  # space sanitized
+        ({"x-headroom-caller": "wimi/agent\\role"}, "wimi-agent-role"),
+        ({"x-headroom-caller": "@"}, None),  # sanitizes to < 2 chars
+        ({"x-headroom-caller": "a" * 100}, "a" * 64),  # truncated to 64
+    ],
+)
+def test_resolve_caller(headers, expected):
+    assert BedrockSigner.resolve_caller(headers) == expected
+
+
+def test_sign_for_caller_uses_assume_role_with_source_identity():
+    sts = _FakeStsClient()
+    s = _attributed_signer(sts)
+
+    headers, attributed = s.sign_for_caller(
+        url=_URL, body=b"{}", inbound_headers={"content-type": "application/json"}, caller="DimaS"
+    )
+
+    assert attributed == "DimaS"
+    assert len(sts.calls) == 1
+    assert sts.calls[0]["RoleArn"] == "arn:aws:iam::123:role/headroom-proxy-attribution"
+    assert sts.calls[0]["RoleSessionName"] == "DimaS"
+    assert sts.calls[0]["SourceIdentity"] == "DimaS"
+    # Signed with the per-caller creds (access key embeds the caller name in our fake).
+    assert "AKIA-DimaS" in headers["Authorization"]
+
+
+def test_sign_for_caller_caches_credentials_across_calls():
+    sts = _FakeStsClient()
+    s = _attributed_signer(sts)
+
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+
+    assert len(sts.calls) == 1  # only the first call hit STS
+
+
+def test_sign_for_caller_re_assumes_near_expiry():
+    sts = _FakeStsClient(expires_in_seconds=60.0)  # inside the refresh margin
+    s = _attributed_signer(sts)
+
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+
+    assert len(sts.calls) == 2  # near-expiry credential wasn't reused
+
+
+def test_sign_for_caller_separate_cache_per_caller():
+    sts = _FakeStsClient()
+    s = _attributed_signer(sts)
+
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="NicolasGuerineau")
+    s.sign_for_caller(url=_URL, body=b"{}", inbound_headers={}, caller="DimaS")  # cached
+
+    assert len(sts.calls) == 2
+    assert {c["RoleSessionName"] for c in sts.calls} == {"DimaS", "NicolasGuerineau"}
+
+
+def test_sign_for_caller_falls_back_to_base_creds_when_caller_is_none():
+    """No x-headroom-caller header resolved -> unattributed, base credential chain."""
+    sts = _FakeStsClient()
+    s = _attributed_signer(sts)
+
+    headers, attributed = s.sign_for_caller(
+        url=_URL, body=b"{}", inbound_headers={"content-type": "application/json"}, caller=None
+    )
+
+    assert attributed == "unattributed"
+    assert sts.calls == []
+    auth = headers["Authorization"]
+    assert "AKIDEXAMPLE" in auth  # base chain's fake access key
+
+
+def test_sign_for_caller_falls_back_to_base_creds_when_assume_role_fails():
+    """AssumeRole denied/throttled -> fail open to base creds, never block the request."""
+    sts = _FakeStsClient(fail=True)
+    s = _attributed_signer(sts)
+
+    headers, attributed = s.sign_for_caller(
+        url=_URL, body=b"{}", inbound_headers={"content-type": "application/json"}, caller="DimaS"
+    )
+
+    assert attributed == "unattributed"
+    assert "AKIDEXAMPLE" in headers["Authorization"]
+
+
+def test_sign_for_caller_without_attribution_configured_is_always_unattributed():
+    """No attribution_role_arn set -> base creds regardless of a resolved caller."""
+    s = BedrockSigner(region=_REGION)
+    s._credentials = _FAKE_CREDS  # type: ignore[attr-defined]
+
+    headers, attributed = s.sign_for_caller(
+        url=_URL, body=b"{}", inbound_headers={"content-type": "application/json"}, caller="DimaS"
+    )
+
+    assert attributed == "unattributed"
+    assert not s.attribution_enabled

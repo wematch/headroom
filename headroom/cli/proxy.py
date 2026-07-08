@@ -816,6 +816,20 @@ def dashboard(port: int, no_open: bool) -> None:
     ),
 )
 @click.option(
+    "--bedrock-attribution-role-arn",
+    default=None,
+    envvar="HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN",
+    help=(
+        "With --bedrock-sign: assume this role per caller (resolved from the "
+        "x-headroom-caller request header) and sign with its temporary "
+        "credentials, RoleSessionName/SourceIdentity set to the caller. Keeps "
+        "per-developer Bedrock cost attribution working for proxied traffic — "
+        "AWS's own invocation log records assumed-role/<role>/<caller> instead "
+        "of one shared identity. Falls back to the base credential chain when "
+        "the caller can't be resolved. (env: HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN)"
+    ),
+)
+@click.option(
     "--telemetry",
     is_flag=True,
     help="Opt in to anonymous usage telemetry — off by default (env: HEADROOM_TELEMETRY=on)",
@@ -925,6 +939,7 @@ def proxy(
     bedrock_profile: str | None,
     bedrock_api_url: str | None,
     bedrock_sign: bool,
+    bedrock_attribution_role_arn: str | None,
     telemetry: bool,
     no_telemetry: bool,
     stateless: bool,
@@ -1202,6 +1217,7 @@ def proxy(
         # Direct-to-AWS SigV4 re-signing (no gateway). click resolves the
         # HEADROOM_BEDROCK_SIGN envvar into this flag.
         bedrock_sign=bedrock_sign,
+        bedrock_attribution_role_arn=bedrock_attribution_role_arn,
         anyllm_provider=effective_anyllm_provider,
         # License / Usage Reporting (managed/enterprise)
         license_key=license_key,
