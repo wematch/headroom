@@ -75,6 +75,29 @@ class BedrockHandlerMixin:
             self._cached_bedrock_signer = signer
         return signer
 
+    def _bedrock_cloudwatch_metrics(self):  # type: ignore[no-untyped-def]
+        """Lazily build, cache, and start the pilot's CloudWatch metrics emitter.
+
+        Returns ``None`` when ``bedrock_cloudwatch_metrics`` isn't configured
+        — callers must handle that, there's no metrics-disabled no-op
+        instance. ``start()`` is idempotent (see
+        ``BedrockCloudWatchMetrics.start``), so calling this on every request
+        is cheap after the first call actually launches the flush task.
+        """
+        if not getattr(self.config, "bedrock_cloudwatch_metrics", False):  # type: ignore[attr-defined]
+            return None
+        emitter = getattr(self, "_cached_bedrock_cloudwatch_metrics", None)
+        if emitter is None:
+            from headroom.proxy.bedrock_cloudwatch import BedrockCloudWatchMetrics
+
+            emitter = BedrockCloudWatchMetrics(
+                region=getattr(self.config, "bedrock_region", "us-west-2"),  # type: ignore[attr-defined]
+                profile=getattr(self.config, "bedrock_profile", None),  # type: ignore[attr-defined]
+            )
+            self._cached_bedrock_cloudwatch_metrics = emitter
+        emitter.start()
+        return emitter
+
     def _bedrock_upstream_base(self) -> str | None:
         """Resolved Bedrock upstream, or ``None`` when unconfigured.
 
@@ -218,16 +241,22 @@ class BedrockHandlerMixin:
             # Even verbatim bytes must be re-signed in direct-to-AWS mode: we
             # changed the Host to the regional endpoint, so the inbound
             # signature no longer matches regardless of the body.
-            fwd_headers, _attributed = self._sign_if_needed(
+            fwd_headers, attributed_caller = self._sign_if_needed(
                 signing, url=url, body=raw_only, inbound_headers=verbatim_headers, caller=caller
             )
-            return await self._forward_bedrock(
+            response = await self._forward_bedrock(
                 url=url,
                 headers=fwd_headers,
                 content=raw_only,
                 stream=stream,
                 request_id=request_id,
             )
+            cw_metrics = self._bedrock_cloudwatch_metrics()
+            if cw_metrics is not None and attributed_caller is not None:
+                cw_metrics.record_request(
+                    caller_identity=attributed_caller, error=response.status_code >= 400
+                )
+            return response
 
         messages = body.get("messages")
         bypass = (
@@ -334,6 +363,12 @@ class BedrockHandlerMixin:
         except Exception:
             logger.debug("[%s] %s outcome recording failed", request_id, LOG_TAG, exc_info=True)
 
+        cw_metrics = self._bedrock_cloudwatch_metrics()
+        if cw_metrics is not None and attributed_caller is not None:
+            cw_metrics.record_request(
+                caller_identity=attributed_caller, error=response.status_code >= 400
+            )
+
         return response
 
     async def handle_bedrock_list_inference_profiles(
@@ -386,17 +421,23 @@ class BedrockHandlerMixin:
         in_headers = _strip_internal_headers(raw_headers)
         drop = {"host", "accept-encoding", "content-length", "content-encoding"}
         inbound_headers = {k: v for k, v in in_headers.items() if k.lower() not in drop}
-        fwd_headers, _attributed = signer.sign_for_caller(
+        fwd_headers, attributed_caller = signer.sign_for_caller(
             url=url, inbound_headers=inbound_headers, method="GET", caller=caller
         )
 
-        return await self._forward_bedrock(  # type: ignore[return-value]
+        response = await self._forward_bedrock(  # type: ignore[return-value]
             url=url,
             headers=fwd_headers,
             stream=False,
             request_id=request_id,
             method="GET",
         )
+        cw_metrics = self._bedrock_cloudwatch_metrics()
+        if cw_metrics is not None:
+            cw_metrics.record_request(
+                caller_identity=attributed_caller, error=response.status_code >= 400
+            )
+        return response
 
     async def _forward_bedrock(
         self,

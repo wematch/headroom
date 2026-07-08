@@ -4235,6 +4235,7 @@ def _proxy_config_from_env() -> ProxyConfig:
         bedrock_api_url=os.environ.get("BEDROCK_TARGET_API_URL"),
         bedrock_sign=_get_env_bool("HEADROOM_BEDROCK_SIGN", False),
         bedrock_attribution_role_arn=os.environ.get("HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN"),
+        bedrock_cloudwatch_metrics=_get_env_bool("HEADROOM_BEDROCK_CLOUDWATCH_METRICS", False),
         anyllm_provider=_get_env_str("HEADROOM_ANYLLM_PROVIDER", "openai"),
         disable_kompress=_get_env_bool("HEADROOM_DISABLE_KOMPRESS", False),
         disable_kompress_fallback=_get_env_bool("HEADROOM_DISABLE_KOMPRESS_FALLBACK", False),
@@ -4629,6 +4630,16 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--bedrock-cloudwatch-metrics",
+        action="store_true",
+        default=None,
+        help=(
+            "With --bedrock-sign: emit per-request CallerIdentity + Error "
+            "metrics to CloudWatch under the HeadroomPilot namespace "
+            "(env: HEADROOM_BEDROCK_CLOUDWATCH_METRICS)"
+        ),
+    )
+    parser.add_argument(
         "--openrouter-api-key",
         help="OpenRouter API key (or set OPENROUTER_API_KEY env var)",
     )
@@ -4890,6 +4901,11 @@ if __name__ == "__main__":
         ),
         bedrock_attribution_role_arn=_get_env_str(
             "HEADROOM_BEDROCK_ATTRIBUTION_ROLE_ARN", args.bedrock_attribution_role_arn
+        ),
+        bedrock_cloudwatch_metrics=(
+            args.bedrock_cloudwatch_metrics
+            if args.bedrock_cloudwatch_metrics is not None
+            else _get_env_bool("HEADROOM_BEDROCK_CLOUDWATCH_METRICS", False)
         ),
         anyllm_provider=_get_env_str("HEADROOM_ANYLLM_PROVIDER", args.anyllm_provider),
         optimize=optimize,

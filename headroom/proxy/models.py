@@ -136,6 +136,14 @@ class ProxyConfig:
     # caller can't be resolved (see BedrockSigner.sign_for_caller); never
     # blocks the request. No effect unless `bedrock_sign` is also set.
     bedrock_attribution_role_arn: str | None = None
+    # Emit per-request Bedrock pilot metrics (CallerIdentity dimension +
+    # Error rate) to CloudWatch under the HeadroomPilot namespace, for the
+    # pilot's own alarms (§5.4: alarm on a sustained unattributed rate) —
+    # independent of AWS's own Bedrock invocation log, which is the source
+    # of truth for cost attribution (see .ai/05-caller-attribution.md). Uses
+    # `bedrock_region`/`bedrock_profile`. No effect unless `bedrock_sign` is
+    # also set (there's nothing Bedrock-specific to measure otherwise).
+    bedrock_cloudwatch_metrics: bool = False
     anyllm_provider: str = "openai"
 
     # Optimization mode: "token" (rewrite for max compression) or

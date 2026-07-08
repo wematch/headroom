@@ -830,6 +830,17 @@ def dashboard(port: int, no_open: bool) -> None:
     ),
 )
 @click.option(
+    "--bedrock-cloudwatch-metrics/--no-bedrock-cloudwatch-metrics",
+    default=False,
+    envvar="HEADROOM_BEDROCK_CLOUDWATCH_METRICS",
+    help=(
+        "With --bedrock-sign: emit per-request CallerIdentity + Error metrics "
+        "to CloudWatch under the HeadroomPilot namespace, for the pilot's own "
+        "alarms (e.g. a sustained unattributed-caller rate). Uses --region and "
+        "--bedrock-profile / AWS_PROFILE. (env: HEADROOM_BEDROCK_CLOUDWATCH_METRICS)"
+    ),
+)
+@click.option(
     "--telemetry",
     is_flag=True,
     help="Opt in to anonymous usage telemetry — off by default (env: HEADROOM_TELEMETRY=on)",
@@ -940,6 +951,7 @@ def proxy(
     bedrock_api_url: str | None,
     bedrock_sign: bool,
     bedrock_attribution_role_arn: str | None,
+    bedrock_cloudwatch_metrics: bool,
     telemetry: bool,
     no_telemetry: bool,
     stateless: bool,
@@ -1218,6 +1230,7 @@ def proxy(
         # HEADROOM_BEDROCK_SIGN envvar into this flag.
         bedrock_sign=bedrock_sign,
         bedrock_attribution_role_arn=bedrock_attribution_role_arn,
+        bedrock_cloudwatch_metrics=bedrock_cloudwatch_metrics,
         anyllm_provider=effective_anyllm_provider,
         # License / Usage Reporting (managed/enterprise)
         license_key=license_key,
