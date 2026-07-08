@@ -18,15 +18,16 @@ Bedrock layer Wematch added.
 
 ## Repository structure (relevant to our work only)
 
-| Path                                                                            | What it is                                                                       |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `headroom/proxy/bedrock_signer.py`                                              | SigV4 signing + per-caller AWS credential resolution — our core addition         |
-| `headroom/proxy/handlers/bedrock.py`                                            | The three Bedrock HTTP handlers (invoke, invoke-stream, list-inference-profiles) |
-| `headroom/providers/proxy_routes.py`                                            | Route registration — the Bedrock block only (~line 486-516) is ours              |
-| `headroom/proxy/models.py`, `headroom/cli/proxy.py`, `headroom/proxy/server.py` | Config/CLI wiring for `--bedrock-sign` and `--bedrock-attribution-role-arn`      |
-| `tests/test_proxy/test_bedrock_signer.py`, `test_bedrock_inference_profiles.py` | Tests for the above                                                              |
-| `.ai/`                                                                          | **Read this before touching any of the above.** Documents only our layer         |
-| everything else                                                                 | Upstream Headroom, unmodified by us                                              |
+| Path                                                                                                          | What it is                                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `headroom/proxy/bedrock_signer.py`                                                                            | SigV4 signing + per-caller AWS credential resolution — our core addition                                 |
+| `headroom/proxy/handlers/bedrock.py`                                                                          | The three Bedrock HTTP handlers (invoke, invoke-stream, list-inference-profiles)                         |
+| `headroom/proxy/bedrock_cloudwatch.py`                                                                        | `HeadroomPilot` CloudWatch metrics (`CallerIdentity`, `Error`)                                           |
+| `headroom/providers/proxy_routes.py`                                                                          | Route registration — the Bedrock block only (~line 486-516) is ours                                      |
+| `headroom/proxy/models.py`, `headroom/cli/proxy.py`, `headroom/proxy/server.py`                               | Config/CLI wiring for `--bedrock-sign`, `--bedrock-attribution-role-arn`, `--bedrock-cloudwatch-metrics` |
+| `tests/test_proxy/test_bedrock_signer.py`, `test_bedrock_inference_profiles.py`, `test_bedrock_cloudwatch.py` | Tests for the above                                                                                      |
+| `.ai/`                                                                                                        | **Read this before touching any of the above.** Documents only our layer                                 |
+| everything else                                                                                               | Upstream Headroom, unmodified by us                                                                      |
 
 ## How to get context
 
@@ -39,6 +40,7 @@ Bedrock layer Wematch added.
 | SigV4 signing, credentials, `bedrock_signer.py`        | `.ai/03-bedrock-signer.md`                       |
 | Bedrock HTTP routes (`/invoke`, `/inference-profiles`) | `.ai/04-native-routes.md`                        |
 | Per-caller cost attribution, `sts:AssumeRole`          | `.ai/05-caller-attribution.md`                   |
+| CloudWatch metrics, alarms, `bedrock_cloudwatch.py`    | `.ai/06-cloudwatch-metrics.md`                   |
 | Revisiting a past design choice                        | `.ai/08-decisions.md`                            |
 | Anything NOT about Bedrock                             | Upstream's own docs — this isn't the right place |
 

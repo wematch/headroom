@@ -29,6 +29,7 @@ If the task isn't about Bedrock signing, routing, or cost attribution, this
 | `03` | `.ai/03-bedrock-signer.md`     | SigV4 re-signing, base + per-caller credential paths             |
 | `04` | `.ai/04-native-routes.md`      | The Bedrock-native HTTP surface                                  |
 | `05` | `.ai/05-caller-attribution.md` | `sts:AssumeRole` + `SourceIdentity` cost attribution, end to end |
+| `06` | `.ai/06-cloudwatch-metrics.md` | The `HeadroomPilot` CloudWatch namespace, batching, alarms       |
 | `08` | `.ai/08-decisions.md`          | ADR log — why each design choice was made                        |
 
 ## Precedence

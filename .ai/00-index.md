@@ -21,9 +21,10 @@ layer" is drawn.
 | `03` | `03-bedrock-signer.md`     | `BedrockSigner`: SigV4 re-sign, base + per-caller credential paths                                   | Working on signing, credentials, or `bedrock_signer.py`                                           |
 | `04` | `04-native-routes.md`      | The Bedrock-native HTTP surface (`/model/{id}/invoke[-with-response-stream]`, `/inference-profiles`) | Working on `handlers/bedrock.py` or `providers/proxy_routes.py`'s Bedrock block                   |
 | `05` | `05-caller-attribution.md` | The `sts:AssumeRole` + `SourceIdentity` attribution mechanism end to end                             | Working on the pilot's cost-attribution behavior, or wiring up the AWS side (IAM role, infra-app) |
+| `06` | `06-cloudwatch-metrics.md` | The `HeadroomPilot` CloudWatch namespace: what's emitted, batching, alarms                           | Working on pilot observability/alarms, or `bedrock_cloudwatch.py`                                 |
 | `08` | `08-decisions.md`          | ADR log — why each design choice was made, including rejected alternatives                           | Before revisiting a decision made below                                                           |
 
-## Current State (2026-07-08)
+## Current State (2026-07-09)
 
 - **Upstream sync point:** forked from `headroomlabs-ai/headroom` at
   `48201345` (`fix(proxy): keep cache_control bounded + stable so the freeze
@@ -50,19 +51,26 @@ layer" is drawn.
   credentials ~55min, and falls back to the base credential chain
   (unattributed) on any resolution or AssumeRole failure. See
   `.ai/05-caller-attribution.md`.
-- **Test status:** 71 bedrock-specific tests passing (`test_bedrock_signer.py`,
+- **CloudWatch metrics** (pilot spec §5.4): done.
+  `BedrockCloudWatchMetrics` emits `CallerIdentity` (dimensioned by resolved
+  caller or `"unattributed"`) and `Error` under the `HeadroomPilot`
+  namespace, batched and flushed on a 30s interval, gated behind
+  `--bedrock-cloudwatch-metrics`. See `.ai/06-cloudwatch-metrics.md`.
+- **Test status:** 83 bedrock-specific tests passing (`test_bedrock_signer.py`,
   `test_bedrock_inference_profiles.py`, `test_bedrock_passthrough.py`,
   `test_bedrock_cache_markers.py`, `test_bedrock_packaging.py`,
-  `test_wrap_claude_bedrock.py`). Two pre-existing, unrelated failures in
-  the full `test_cli`/`test_proxy` suite
+  `test_wrap_claude_bedrock.py`, `test_bedrock_cloudwatch.py`). Two
+  pre-existing, unrelated failures in the full `test_cli`/`test_proxy` suite
   (`test_wrap_marker_is_stale_when_pid_reused`,
   `test_wrap_codex_prepare_only_registers_serena_when_uvx_exists`) predate
   our work — confirmed against a clean `upstream/main` checkout; see
   ADR-002's note.
-- **Not yet done:** CloudWatch metrics emitter (`HeadroomPilot` namespace,
-  `unattributed`-rate alarm per the pilot spec §5.4); Docker image build;
-  ECS Terraform module for the proxy itself (the `headroom-proxy-attribution`
-  IAM role is already live — that piece is in `infra-app`, not this repo).
+- **Not yet done:** the actual CloudWatch alarms (the metric now exists;
+  the alarm resources — threshold, SNS/Slack destination, owner — are
+  infra work, tracked as pilot spec §0 items 3-5, not this repo's code);
+  Docker image build; ECS Terraform module for the proxy itself (the
+  `headroom-proxy-attribution` IAM role is already live — that piece is in
+  `infra-app`, not this repo).
 
 ## Where the AWS-side half of this lives
 
