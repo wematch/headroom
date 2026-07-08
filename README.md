@@ -34,6 +34,16 @@
 </sub></p>
 
 ---
+
+> **This is Wematch's fork** of upstream
+> [`headroomlabs-ai/headroom`](https://github.com/headroomlabs-ai/headroom).
+> Everything below is upstream's own README, unmodified. Wematch's changes are
+> confined to the Bedrock code path (native routes, SigV4 re-signing,
+> per-caller AWS cost attribution) for an internal proxy pilot — see
+> [`CLAUDE.md`](CLAUDE.md) and [`.ai/00-index.md`](.ai/00-index.md) for what
+> was added and why. Nothing else in this repo has diverged from upstream.
+
+---
 <p align="center"><a href="https://trendshift.io/repositories/20881" target="_blank"><img src="https://trendshift.io/api/badge/repositories/20881" alt="chopratejas%2Fheadroom | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a></p>
 
 Headroom compresses everything your AI agent reads — tool outputs, logs, RAG chunks, files, and conversation history — before it reaches the LLM. Same answers, fraction of the tokens.
