@@ -379,6 +379,7 @@ class BedrockHandlerMixin:
                     pipeline_timing=pipeline_timing,
                     tags=tags,
                     client=client,
+                    username=attributed_caller,
                 )
             )
         except Exception:

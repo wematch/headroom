@@ -588,6 +588,7 @@ class PrometheusMetrics:
         attempted_input_tokens: int = 0,
         project: str | None = None,
         client: str | None = None,
+        username: str | None = None,
     ):
         """Record metrics for a request."""
         # Post-guard invariant (all providers): Headroom never forwards a request
@@ -689,6 +690,7 @@ class PrometheusMetrics:
                 tokens_saved=tokens_saved,
                 provider=provider,
                 project=project,
+                username=username,
                 cache_read_tokens=cache_read_tokens,
                 cache_write_tokens=cache_write_tokens,
                 uncached_input_tokens=uncached_input_tokens,

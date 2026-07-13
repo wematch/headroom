@@ -506,6 +506,11 @@ class SavingsTracker:
         self._session_webhook_url: str | None = session_webhook_url or os.environ.get(
             "HEADROOM_SESSION_WEBHOOK_URL"
         )
+        # Periodic flush: fire webhook for all active sessions every N minutes
+        # so the dashboard never lags more than one flush interval.
+        periodic_minutes = int(os.environ.get("HEADROOM_SESSION_FLUSH_MINUTES", "15"))
+        if self._session_webhook_url and periodic_minutes > 0:
+            self._start_periodic_flush(periodic_minutes)
 
     @property
     def storage_path(self) -> str:
@@ -582,6 +587,7 @@ class SavingsTracker:
         tokens_saved: int,
         provider: str | None = None,
         project: str | None = None,
+        username: str | None = None,
         cache_read_tokens: int = 0,
         cache_write_tokens: int = 0,
         uncached_input_tokens: int = 0,
@@ -658,7 +664,13 @@ class SavingsTracker:
             lifetime["total_input_tokens"] = next_total_input_tokens
             lifetime["total_input_cost_usd"] = next_total_input_cost_usd
 
-            session = self._state["display_session"]
+            # Per-user session tracking. Key is username or None (aggregate).
+            sessions = self._state.setdefault("display_sessions", {None: _empty_display_session()})
+            session_key = username  # str or None
+            if session_key not in sessions:
+                sessions[session_key] = _empty_display_session()
+            session = sessions[session_key]
+
             last_activity = _parse_timestamp(session.get("last_activity_at"))
             expired_session: dict[str, Any] | None = None
             if last_activity is None or self._is_display_session_expired(
@@ -666,34 +678,44 @@ class SavingsTracker:
                 reference_time=timestamp_dt,
             ):
                 expired_session = dict(session)
+                expired_session["username"] = session_key
                 session = _empty_display_session()
                 session["started_at"] = _to_utc_iso(timestamp_dt)
-                self._state["display_session"] = session
+                sessions[session_key] = session
 
-            session["requests"] += 1
-            session["tokens_saved"] += delta_tokens_saved
-            session["compression_savings_usd"] = round(
-                session["compression_savings_usd"] + delta_savings_usd,
-                6,
-            )
-            session["cache_read_tokens"] += delta_cache_read_tokens
-            session["cache_savings_usd"] = round(
-                session["cache_savings_usd"] + delta_cache_savings_usd,
-                6,
-            )
-            session["total_input_tokens"] += session_input_tokens_delta
-            session["total_input_cost_usd"] = round(
-                session["total_input_cost_usd"] + session_input_cost_delta,
-                6,
-            )
-            total_before = session["tokens_saved"] + session["total_input_tokens"]
-            session["savings_percent"] = round(
-                (session["tokens_saved"] / total_before * 100) if total_before > 0 else 0.0,
-                2,
-            )
-            session["last_activity_at"] = _to_utc_iso(timestamp_dt)
-            if session.get("started_at") is None:
-                session["started_at"] = session["last_activity_at"]
+            # Also maintain legacy single display_session (aggregate) for backward compat.
+            agg_session = self._state["display_session"]
+            agg_last = _parse_timestamp(agg_session.get("last_activity_at"))
+            if agg_last is None or self._is_display_session_expired(agg_last, reference_time=timestamp_dt):
+                self._state["display_session"] = _empty_display_session()
+                self._state["display_session"]["started_at"] = _to_utc_iso(timestamp_dt)
+            agg = self._state["display_session"]
+
+            for s in (session, agg):
+                s["requests"] += 1
+                s["tokens_saved"] += delta_tokens_saved
+                s["compression_savings_usd"] = round(
+                    s["compression_savings_usd"] + delta_savings_usd,
+                    6,
+                )
+                s["cache_read_tokens"] += delta_cache_read_tokens
+                s["cache_savings_usd"] = round(
+                    s["cache_savings_usd"] + delta_cache_savings_usd,
+                    6,
+                )
+                s["total_input_tokens"] += session_input_tokens_delta
+                s["total_input_cost_usd"] = round(
+                    s["total_input_cost_usd"] + session_input_cost_delta,
+                    6,
+                )
+                total_before = s["tokens_saved"] + s["total_input_tokens"]
+                s["savings_percent"] = round(
+                    (s["tokens_saved"] / total_before * 100) if total_before > 0 else 0.0,
+                    2,
+                )
+                s["last_activity_at"] = _to_utc_iso(timestamp_dt)
+                if s.get("started_at") is None:
+                    s["started_at"] = s["last_activity_at"]
 
             self._record_project_locked(
                 project,
@@ -909,6 +931,7 @@ class SavingsTracker:
                 "total_input_cost_usd": 0.0,
             },
             "display_session": _empty_display_session(),
+            "display_sessions": {},
             "history": [],
             "projects": {},
         }
@@ -1077,15 +1100,52 @@ class SavingsTracker:
         """Persist any records held back by the save throttle.
 
         Call on graceful shutdown so a batched proxy doesn't drop the tail of
-        recent requests. Also fires the session webhook for the current session
-        so the active session is recorded even when no new request triggers expiry.
+        recent requests. Also fires the session webhook for all active per-user
+        sessions so they are recorded even when no inactivity expiry triggers.
         """
         with self._lock:
-            session = dict(self._state["display_session"])
             if self._since_save > 0:
                 self._save_locked()
-        # Fire outside the lock — _fire_session_webhook starts a daemon thread.
-        self._fire_session_webhook(session)
+            sessions_to_fire = self._collect_active_sessions_locked()
+        for s in sessions_to_fire:
+            self._fire_session_webhook(s)
+
+    def _collect_active_sessions_locked(self) -> list[dict[str, Any]]:
+        """Return snapshots of all per-user sessions that have at least one request.
+
+        Caller must hold ``self._lock``.
+        """
+        result: list[dict[str, Any]] = []
+        per_user = self._state.get("display_sessions", {})
+        for uname, session in per_user.items():
+            if session.get("requests", 0) > 0:
+                snap = dict(session)
+                snap["username"] = uname
+                result.append(snap)
+        # Fallback: if no per-user sessions, use aggregate (old behaviour).
+        if not result:
+            agg = dict(self._state["display_session"])
+            if agg.get("requests", 0) > 0:
+                agg["username"] = None
+                result.append(agg)
+        return result
+
+    def _start_periodic_flush(self, interval_minutes: int) -> None:
+        """Start a daemon thread that calls flush() every ``interval_minutes``."""
+        def _loop() -> None:
+            import time as _time
+            while True:
+                _time.sleep(interval_minutes * 60)
+                try:
+                    with self._lock:
+                        sessions_to_fire = self._collect_active_sessions_locked()
+                    for s in sessions_to_fire:
+                        self._fire_session_webhook(s)
+                except Exception as exc:
+                    logger.warning("periodic session flush failed: %s", exc)
+
+        t = threading.Thread(target=_loop, name="session-periodic-flush", daemon=True)
+        t.start()
 
     def _maybe_save_locked(self) -> None:
         """Throttled persist: write only every ``_save_flush_every`` records.
@@ -1210,7 +1270,7 @@ class SavingsTracker:
         ended = session.get("last_activity_at") or _to_utc_iso(_utc_now())
         payload = {
             "session_id": str(_uuid.uuid4()),
-            "username": None,
+            "username": session.get("username"),
             "started_at": started,
             "ended_at": ended,
             "requests": _coerce_int(session.get("requests")),

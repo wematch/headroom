@@ -142,6 +142,7 @@ class RequestOutcome:
     tags: dict[str, str] = field(default_factory=dict)
     client: str | None = None
     project: str | None = None
+    username: str | None = None
 
     # ── Derived (computed once, no caching needed — properties are cheap) ─
 
@@ -390,6 +391,7 @@ async def emit_request_outcome(handler: Any, outcome: RequestOutcome) -> None:
         attempted_input_tokens=outcome.attempted_input_tokens,
         project=project,
         client=outcome.client,
+        username=outcome.username,
     )
 
     # 2. Cost tracker (optional).
