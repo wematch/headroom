@@ -469,6 +469,7 @@ class SavingsTracker:
         display_session_inactivity_minutes: int = (DEFAULT_DISPLAY_SESSION_INACTIVITY_MINUTES),
         stateless: bool = False,
         save_flush_every: int = 1,
+        session_webhook_url: str | None = None,
     ) -> None:
         # In stateless mode the tracker keeps live counters in memory but never
         # writes proxy_savings.json (honors HeadroomConfig.stateless, which
@@ -500,6 +501,11 @@ class SavingsTracker:
         self._since_save = 0
         self._lock = threading.Lock()
         self._state = self._load_state()
+        # HEADROOM_SESSION_WEBHOOK_URL: POST completed display-sessions to this URL.
+        # Fire-and-forget (background thread, timeout=3s, errors are logged only).
+        self._session_webhook_url: str | None = session_webhook_url or os.environ.get(
+            "HEADROOM_SESSION_WEBHOOK_URL"
+        )
 
     @property
     def storage_path(self) -> str:
@@ -654,10 +660,12 @@ class SavingsTracker:
 
             session = self._state["display_session"]
             last_activity = _parse_timestamp(session.get("last_activity_at"))
+            expired_session: dict[str, Any] | None = None
             if last_activity is None or self._is_display_session_expired(
                 last_activity,
                 reference_time=timestamp_dt,
             ):
+                expired_session = dict(session)
                 session = _empty_display_session()
                 session["started_at"] = _to_utc_iso(timestamp_dt)
                 self._state["display_session"] = session
@@ -712,7 +720,11 @@ class SavingsTracker:
                 self._trim_history_locked(reference_time=timestamp_dt)
 
             self._maybe_save_locked()
-            return True
+
+        # Fire outside the lock — starts a daemon thread, never blocks.
+        if expired_session is not None:
+            self._fire_session_webhook(expired_session)
+        return True
 
     def _record_project_locked(
         self,
@@ -1065,11 +1077,15 @@ class SavingsTracker:
         """Persist any records held back by the save throttle.
 
         Call on graceful shutdown so a batched proxy doesn't drop the tail of
-        recent requests. No-op when nothing is buffered.
+        recent requests. Also fires the session webhook for the current session
+        so the active session is recorded even when no new request triggers expiry.
         """
         with self._lock:
+            session = dict(self._state["display_session"])
             if self._since_save > 0:
                 self._save_locked()
+        # Fire outside the lock — _fire_session_webhook starts a daemon thread.
+        self._fire_session_webhook(session)
 
     def _maybe_save_locked(self) -> None:
         """Throttled persist: write only every ``_save_flush_every`` records.
@@ -1176,6 +1192,59 @@ class SavingsTracker:
         return (reference_time or _utc_now()) - last_activity > timedelta(
             minutes=self._display_session_inactivity_minutes
         )
+
+    def _fire_session_webhook(self, session: dict[str, Any]) -> None:
+        """POST a completed display-session to HEADROOM_SESSION_WEBHOOK_URL.
+
+        Fire-and-forget: runs in a daemon thread, never raises, timeout=3s.
+        Only called when the session has at least one request.
+        """
+        url = self._session_webhook_url
+        if not url or not session.get("requests"):
+            return
+
+        import json as _json
+        import uuid as _uuid
+
+        started = session.get("started_at") or _to_utc_iso(_utc_now())
+        ended = session.get("last_activity_at") or _to_utc_iso(_utc_now())
+        payload = {
+            "session_id": str(_uuid.uuid4()),
+            "username": None,
+            "started_at": started,
+            "ended_at": ended,
+            "requests": _coerce_int(session.get("requests")),
+            "model": None,
+            "provider": None,
+            "project": None,
+            "input_tokens": _coerce_int(session.get("total_input_tokens")),
+            "compression_tokens_saved": _coerce_int(session.get("tokens_saved")),
+            "cache_read_tokens": _coerce_int(session.get("cache_read_tokens")),
+            "cache_write_tokens": _coerce_int(session.get("cache_write_tokens", 0)),
+            "total_input_cost_usd": round(_coerce_float(session.get("total_input_cost_usd")), 6),
+            "compression_savings_usd": round(_coerce_float(session.get("compression_savings_usd")), 6),
+            "cache_savings_usd": round(_coerce_float(session.get("cache_savings_usd")), 6),
+            "headroom_version": None,
+        }
+
+        def _post() -> None:
+            try:
+                import urllib.request as _req
+                body = _json.dumps(payload).encode()
+                req = _req.Request(
+                    url,
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                # urllib has no per-request timeout kwarg before 3.12 — use urlopen timeout
+                with _req.urlopen(req, timeout=3):
+                    pass
+            except Exception as exc:
+                logger.warning("session webhook POST failed: %s", exc)
+
+        t = threading.Thread(target=_post, name="session-webhook", daemon=True)
+        t.start()
 
     def _build_rollup(
         self,
