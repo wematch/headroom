@@ -54,6 +54,13 @@ _SERVICE = "bedrock"
 # re-sign: the host changes (we forward to the regional Bedrock endpoint), the
 # old signature/date are stale, and content-length/encoding describe the
 # pre-compression body. SigV4 recomputes the ones it needs.
+#
+# x-forwarded-for/proto/port are hop-by-hop: headroom itself sits behind an
+# ALB that stamps them onto the inbound request, and AWS's own front door for
+# bedrock-runtime mutates/appends to x-forwarded-for again before the request
+# is actually received. Signing them bakes in a value that no longer matches
+# by the time AWS computes its canonical request, producing a 403
+# "signature we calculated does not match" even though credentials are fine.
 _DROP_FOR_SIGNING = frozenset(
     {
         "host",
@@ -65,6 +72,9 @@ _DROP_FOR_SIGNING = frozenset(
         "content-encoding",
         "accept-encoding",
         "connection",
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "x-forwarded-port",
     }
 )
 
