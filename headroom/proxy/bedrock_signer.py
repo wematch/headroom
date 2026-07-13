@@ -43,6 +43,7 @@ from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from botocore.credentials import Credentials
+    from headroom.proxy.cloudtrail_caller_map import CloudTrailCallerMap
 
 logger = logging.getLogger("headroom.proxy")
 
@@ -158,26 +159,39 @@ class BedrockSigner:
         return creds
 
     @staticmethod
-    def resolve_caller(headers: dict[str, str]) -> str | None:
+    def resolve_caller(
+        headers: dict[str, str],
+        caller_map: "CloudTrailCallerMap | None" = None,
+    ) -> str | None:
         """Resolve + sanitize a caller identity from inbound headers.
 
-        Reads ``CALLER_HEADER`` (case-insensitive) and sanitizes it to the
-        ``RoleSessionName``/``SourceIdentity`` character set (``[\\w+=,.@-]``,
-        2-64 chars) by replacing any other character with ``-``, then
-        truncating. Returns ``None`` when the header is absent/empty or the
-        sanitized result is empty (e.g. the raw value was all-disallowed
-        characters) — the caller falls back to unattributed signing rather
-        than assume-role with a mangled, meaningless session name.
+        Priority:
+        1. ``x-headroom-caller`` header (explicit, set by the client).
+        2. CloudTrail-based access-key-ID map (automatic, no client config).
+        3. ``None`` → falls back to unattributed signing.
+
+        The result is sanitized to the ``RoleSessionName``/``SourceIdentity``
+        character set (``[\\w+=,.@-]``, 2-64 chars).
         """
+        # 1. Explicit header.
         raw = next(
             (v for k, v in headers.items() if k.lower() == CALLER_HEADER), None
         )
-        if not raw or not raw.strip():
-            return None
-        sanitized = re.sub(r"[^\w+=,.@-]", "-", raw.strip())[:64]
-        if len(sanitized) < 2:
-            return None
-        return sanitized if _SESSION_NAME_RE.match(sanitized) else None
+        if raw and raw.strip():
+            sanitized = re.sub(r"[^\w+=,.@-]", "-", raw.strip())[:64]
+            if len(sanitized) >= 2 and _SESSION_NAME_RE.match(sanitized):
+                return sanitized
+
+        # 2. CloudTrail map — derive from the SigV4 Authorization header.
+        if caller_map is not None:
+            auth = next(
+                (v for k, v in headers.items() if k.lower() == "authorization"), None
+            )
+            name = caller_map.resolve(auth)
+            if name:
+                return name
+
+        return None
 
     def _resolve_credentials_for_caller(self, caller: str) -> Credentials:
         """Return cached (or freshly assumed) per-caller temporary credentials.

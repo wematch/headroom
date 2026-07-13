@@ -75,6 +75,22 @@ class BedrockHandlerMixin:
             self._cached_bedrock_signer = signer
         return signer
 
+    def _bedrock_caller_map(self):  # type: ignore[no-untyped-def]
+        """Lazily build and start the CloudTrail-based caller map (if signing enabled)."""
+        if not self._bedrock_signing_enabled():
+            return None
+        cm = getattr(self, "_cached_bedrock_caller_map", None)
+        if cm is None:
+            from headroom.proxy.cloudtrail_caller_map import CloudTrailCallerMap
+
+            cm = CloudTrailCallerMap(
+                region=getattr(self.config, "bedrock_region", "us-east-1"),  # type: ignore[attr-defined]
+                profile=getattr(self.config, "bedrock_profile", None),  # type: ignore[attr-defined]
+            )
+            cm.start()
+            self._cached_bedrock_caller_map = cm
+        return cm
+
     def _bedrock_cloudwatch_metrics(self):  # type: ignore[no-untyped-def]
         """Lazily build, cache, and start the pilot's CloudWatch metrics emitter.
 
@@ -194,7 +210,7 @@ class BedrockHandlerMixin:
             )
 
         suffix = "invoke-with-response-stream" if stream else "invoke"
-        url = f"{base}/model/{quote(model_id, safe='')}/{suffix}"
+        url = f"{base}/model/{quote(model_id, safe=':')}/{suffix}"
         if request.url.query:
             url = f"{url}?{request.url.query}"
 
@@ -220,7 +236,7 @@ class BedrockHandlerMixin:
         # would otherwise be gone by the time signing needs it.
         from headroom.proxy.bedrock_signer import BedrockSigner
 
-        caller = BedrockSigner.resolve_caller(raw_headers)
+        caller = BedrockSigner.resolve_caller(raw_headers, self._bedrock_caller_map())
         verbatim_drop = {"host", "accept-encoding"}
         rewritten_drop = verbatim_drop | {"content-length", "content-encoding"}
         verbatim_headers = {k: v for k, v in in_headers.items() if k.lower() not in verbatim_drop}
@@ -417,7 +433,7 @@ class BedrockHandlerMixin:
             url = f"{url}?{request.url.query}"
 
         raw_headers = dict(request.headers.items())
-        caller = signer.resolve_caller(raw_headers)
+        caller = signer.resolve_caller(raw_headers, self._bedrock_caller_map())
         in_headers = _strip_internal_headers(raw_headers)
         drop = {"host", "accept-encoding", "content-length", "content-encoding"}
         inbound_headers = {k: v for k, v in in_headers.items() if k.lower() not in drop}
