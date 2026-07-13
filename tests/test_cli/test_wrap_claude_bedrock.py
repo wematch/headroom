@@ -88,6 +88,7 @@ def _run_claude_wrap(monkeypatch, tmp_path, env: dict[str, str]):
         "CLAUDE_CODE_USE_FOUNDRY",
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
+        "ANTHROPIC_BEDROCK_BASE_URL",
     ):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
@@ -106,7 +107,7 @@ def _run_claude_wrap(monkeypatch, tmp_path, env: dict[str, str]):
 
     def fake_ensure_proxy(port, no_proxy, **kwargs):
         captured["ensure_kwargs"] = kwargs
-        return None
+        return None, port
 
     runner = CliRunner()
     with patch("headroom.cli.wrap.shutil.which", return_value="/usr/bin/claude"):
